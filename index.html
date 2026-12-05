@@ -1,34 +1,325 @@
+// bloom-deps:
 <!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#000000" />
-    <meta
-      name="description"
-      content="Xiaohan Zou's portfolio in macOS style."
-    />
+    <meta name="description" content="Chess Application" />
+    <title>Chess App</title>
+    <style>
+      /* Reset and base */
+      *, *::before, *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
 
-    <link rel="icon" href="/logo/favicon.svg" />
-    <link rel="apple-touch-icon" href="/logo/logo192.png" />
-    <!--
-      manifest.json provides metadata used when your web app is installed on a
-      user's mobile device or desktop. See https://developers.google.com/web/fundamentals/web-app-manifest/
-    -->
-    <link rel="manifest" href="/manifest.json" />
+      body {
+        font-family: sans-serif;
+        background: #1a1a2e;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+        padding: 16px;
+      }
 
-    <title>Xiaohan Zou's Portfolio</title>
+      /* App container */
+      #app {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+      }
+
+      /* Chess board wrapper */
+      #chess-board-wrapper {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      /* Chess board grid */
+      #chess-board {
+        display: grid;
+        grid-template-columns: repeat(8, 1fr);
+        grid-template-rows: repeat(8, 1fr);
+        width: min(80vw, 80vh, 560px);
+        height: min(80vw, 80vh, 560px);
+        border: 3px solid #5c3a1e;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+      }
+
+      /* Individual squares */
+      .square {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        cursor: pointer;
+        position: relative;
+        aspect-ratio: 1 / 1;
+        user-select: none;
+      }
+
+      .square.light {
+        background-color: #f0d9b5;
+      }
+
+      .square.dark {
+        background-color: #b58863;
+      }
+
+      /* Selection highlight */
+      .square.selected {
+        background-color: #7fc97f !important;
+        box-shadow: inset 0 0 0 3px #3a7a3a;
+      }
+
+      /* Legal move highlight */
+      .square.legal-move {
+        cursor: pointer;
+      }
+
+      .square.legal-move::after {
+        content: '';
+        position: absolute;
+        width: 30%;
+        height: 30%;
+        border-radius: 50%;
+        background-color: rgba(0, 0, 0, 0.25);
+        pointer-events: none;
+      }
+
+      .square.legal-move.has-piece::after {
+        width: 92%;
+        height: 92%;
+        border-radius: 0;
+        background-color: transparent;
+        box-shadow: inset 0 0 0 4px rgba(0, 0, 0, 0.35);
+        border-radius: 50%;
+      }
+
+      /* Check highlight */
+      .square.in-check {
+        background-color: #e74c3c !important;
+        box-shadow: inset 0 0 0 3px #c0392b;
+      }
+
+      /* Last move highlight */
+      .square.last-move-from {
+        background-color: rgba(255, 255, 0, 0.5) !important;
+      }
+
+      .square.last-move-to {
+        background-color: rgba(255, 255, 0, 0.5) !important;
+      }
+
+      /* Pieces */
+      .piece {
+        font-size: clamp(24px, 5vw, 48px);
+        line-height: 1;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        width: 90%;
+        height: 90%;
+        border-radius: 50%;
+        transition: transform 0.1s ease;
+        pointer-events: none;
+        z-index: 1;
+      }
+
+      .square:hover .piece {
+        transform: scale(1.05);
+      }
+
+      .square.selected .piece {
+        transform: scale(1.1);
+      }
+
+      .piece.white-piece {
+        color: #ffffff;
+        text-shadow:
+          0 0 2px #000,
+          0 1px 3px rgba(0,0,0,0.7),
+          -1px -1px 0 #333,
+          1px -1px 0 #333,
+          -1px 1px 0 #333,
+          1px 1px 0 #333;
+        filter: drop-shadow(0 2px 3px rgba(0,0,0,0.5));
+      }
+
+      .piece.black-piece {
+        color: #1a1a1a;
+        text-shadow:
+          0 0 2px #fff,
+          0 1px 3px rgba(255,255,255,0.3);
+        filter: drop-shadow(0 2px 3px rgba(0,0,0,0.5));
+      }
+
+      /* Board coordinates */
+      .board-coords {
+        display: flex;
+        width: min(80vw, 80vh, 560px);
+      }
+
+      .coord-files {
+        display: flex;
+        width: 100%;
+        padding: 2px 0;
+      }
+
+      .coord-file, .coord-rank {
+        font-size: clamp(10px, 1.5vw, 14px);
+        color: #ccc;
+        text-align: center;
+        width: 12.5%;
+      }
+
+      .coord-ranks {
+        display: flex;
+        flex-direction: column;
+        height: min(80vw, 80vh, 560px);
+        margin-right: 4px;
+      }
+
+      .coord-rank {
+        display: flex;
+        align-items: center;
+        height: 12.5%;
+      }
+
+      /* Status bar */
+      #game-status {
+        color: #f0f0f0;
+        font-size: clamp(14px, 2.5vw, 20px);
+        font-weight: 600;
+        text-align: center;
+        padding: 10px 20px;
+        background: rgba(255,255,255,0.1);
+        border-radius: 8px;
+        min-width: 240px;
+        letter-spacing: 0.5px;
+      }
+
+      #game-status.check {
+        background: rgba(231, 76, 60, 0.4);
+        color: #ff9999;
+      }
+
+      #game-status.checkmate {
+        background: rgba(231, 76, 60, 0.6);
+        color: #ffcccc;
+        font-size: clamp(16px, 3vw, 24px);
+      }
+
+      #game-status.stalemate {
+        background: rgba(241, 196, 15, 0.4);
+        color: #fff3aa;
+      }
+
+      /* Controls */
+      #game-controls {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+
+      #game-controls button {
+        padding: 8px 20px;
+        font-size: clamp(12px, 2vw, 16px);
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        font-weight: 600;
+        transition: background 0.2s, transform 0.1s;
+      }
+
+      #new-game-btn {
+        background: #27ae60;
+        color: white;
+      }
+
+      #new-game-btn:hover {
+        background: #2ecc71;
+        transform: scale(1.03);
+      }
+
+      #new-game-btn:active {
+        transform: scale(0.97);
+      }
+
+      /* Turn indicator */
+      #turn-indicator {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: #f0f0f0;
+        font-size: clamp(12px, 2vw, 16px);
+      }
+
+      .turn-dot {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        border: 2px solid #aaa;
+      }
+
+      .turn-dot.white {
+        background: #fff;
+      }
+
+      .turn-dot.black {
+        background: #333;
+      }
+
+      /* Responsive adjustments */
+      @media (max-width: 480px) {
+        #chess-board {
+          width: 95vw;
+          height: 95vw;
+        }
+
+        .board-coords {
+          width: 95vw;
+        }
+
+        .coord-ranks {
+          height: 95vw;
+        }
+
+        body {
+          padding: 8px;
+        }
+      }
+
+      @media (min-width: 1024px) {
+        #chess-board {
+          width: 560px;
+          height: 560px;
+        }
+
+        .board-coords {
+          width: 560px;
+        }
+
+        .coord-ranks {
+          height: 560px;
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/index.tsx"></script>
-
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-DSL4Z03NFE"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){ dataLayer.push(arguments); }
-      gtag("js", new Date());
-      gtag("config", "G-DSL4Z03NFE");
+    <div id="app"></div>
+    <script type="module">
+      import { initApp } from './src/ui.ts';
+      const container = document.getElementById('app');
+      if (container !== null && typeof initApp === 'function') {
+        initApp(container);
+      }
     </script>
   </body>
 </html>
