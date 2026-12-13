@@ -1,0 +1,345 @@
+// bloom-deps:
+
+export type Color = 'red' | 'black';
+export type PieceType = 'general' | 'advisor' | 'elephant' | 'horse' | 'chariot' | 'cannon' | 'soldier';
+export interface Piece { type: PieceType; color: Color }
+export type BoardState = (Piece | null)[][];
+export interface Position { row: number; col: number }
+
+export function createInitialBoard(): BoardState {
+  const board: BoardState = Array.from({ length: 10 }, () => Array(9).fill(null));
+
+  // Red pieces (rows 0-4, home side)
+  // Row 0: Chariot, Horse, Elephant, Advisor, General, Advisor, Elephant, Horse, Chariot
+  board[0][0] = { type: 'chariot', color: 'red' };
+  board[0][1] = { type: 'horse', color: 'red' };
+  board[0][2] = { type: 'elephant', color: 'red' };
+  board[0][3] = { type: 'advisor', color: 'red' };
+  board[0][4] = { type: 'general', color: 'red' };
+  board[0][5] = { type: 'advisor', color: 'red' };
+  board[0][6] = { type: 'elephant', color: 'red' };
+  board[0][7] = { type: 'horse', color: 'red' };
+  board[0][8] = { type: 'chariot', color: 'red' };
+
+  // Row 2: Cannons
+  board[2][1] = { type: 'cannon', color: 'red' };
+  board[2][7] = { type: 'cannon', color: 'red' };
+
+  // Row 3: Soldiers (cols 0,2,4,6,8)
+  board[3][0] = { type: 'soldier', color: 'red' };
+  board[3][2] = { type: 'soldier', color: 'red' };
+  board[3][4] = { type: 'soldier', color: 'red' };
+  board[3][6] = { type: 'soldier', color: 'red' };
+  board[3][8] = { type: 'soldier', color: 'red' };
+
+  // Black pieces (rows 5-9, home side)
+  // Row 9: Chariot, Horse, Elephant, Advisor, General, Advisor, Elephant, Horse, Chariot
+  board[9][0] = { type: 'chariot', color: 'black' };
+  board[9][1] = { type: 'horse', color: 'black' };
+  board[9][2] = { type: 'elephant', color: 'black' };
+  board[9][3] = { type: 'advisor', color: 'black' };
+  board[9][4] = { type: 'general', color: 'black' };
+  board[9][5] = { type: 'advisor', color: 'black' };
+  board[9][6] = { type: 'elephant', color: 'black' };
+  board[9][7] = { type: 'horse', color: 'black' };
+  board[9][8] = { type: 'chariot', color: 'black' };
+
+  // Row 7: Cannons
+  board[7][1] = { type: 'cannon', color: 'black' };
+  board[7][7] = { type: 'cannon', color: 'black' };
+
+  // Row 6: Soldiers (cols 0,2,4,6,8)
+  board[6][0] = { type: 'soldier', color: 'black' };
+  board[6][2] = { type: 'soldier', color: 'black' };
+  board[6][4] = { type: 'soldier', color: 'black' };
+  board[6][6] = { type: 'soldier', color: 'black' };
+  board[6][8] = { type: 'soldier', color: 'black' };
+
+  return board;
+}
+
+function inBounds(row: number, col: number): boolean {
+  return row >= 0 && row <= 9 && col >= 0 && col <= 8;
+}
+
+function cloneBoard(board: BoardState): BoardState {
+  return board.map(row => [...row]);
+}
+
+function findGeneral(board: BoardState, color: Color): Position | null {
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 9; c++) {
+      const piece = board[r][c];
+      if (piece !== null && piece.type === 'general' && piece.color === color) {
+        return { row: r, col: c };
+      }
+    }
+  }
+  return null;
+}
+
+function getPseudoLegalMoves(board: BoardState, pos: Position): Position[] {
+  const piece = board[pos.row][pos.col];
+  if (piece === null) return [];
+
+  const { type, color } = piece;
+  const moves: Position[] = [];
+
+  if (type === 'general') {
+    const palaceCols = [3, 4, 5];
+    const palaceRows = color === 'red' ? [0, 1, 2] : [7, 8, 9];
+    const directions = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    for (const [dr, dc] of directions) {
+      const nr = pos.row + dr;
+      const nc = pos.col + dc;
+      if (palaceRows.includes(nr) && palaceCols.includes(nc)) {
+        const target = board[nr][nc];
+        if (target === null || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+    }
+  } else if (type === 'advisor') {
+    const palaceCols = [3, 4, 5];
+    const palaceRows = color === 'red' ? [0, 1, 2] : [7, 8, 9];
+    const directions = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+    for (const [dr, dc] of directions) {
+      const nr = pos.row + dr;
+      const nc = pos.col + dc;
+      if (palaceRows.includes(nr) && palaceCols.includes(nc)) {
+        const target = board[nr][nc];
+        if (target === null || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+    }
+  } else if (type === 'elephant') {
+    // Elephant stays on its own side of the river
+    // Red: rows 0-4, Black: rows 5-9
+    const directions = [[-2, -2], [-2, 2], [2, -2], [2, 2]];
+    for (const [dr, dc] of directions) {
+      const nr = pos.row + dr;
+      const nc = pos.col + dc;
+      if (!inBounds(nr, nc)) continue;
+      // Cannot cross river
+      if (color === 'red' && nr > 4) continue;
+      if (color === 'black' && nr < 5) continue;
+      // Check blocking at midpoint
+      const midR = pos.row + dr / 2;
+      const midC = pos.col + dc / 2;
+      if (board[midR][midC] !== null) continue;
+      const target = board[nr][nc];
+      if (target === null || target.color !== color) {
+        moves.push({ row: nr, col: nc });
+      }
+    }
+  } else if (type === 'horse') {
+    // Horse moves: one orthogonal step then one diagonal step
+    // 8 possible moves, blocked if the orthogonal step square is occupied
+    const horseMoves = [
+      { ortho: [-1, 0], diag: [[-2, -1], [-2, 1]] },
+      { ortho: [1, 0], diag: [[2, -1], [2, 1]] },
+      { ortho: [0, -1], diag: [[-1, -2], [1, -2]] },
+      { ortho: [0, 1], diag: [[-1, 2], [1, 2]] },
+    ];
+    for (const { ortho, diag } of horseMoves) {
+      const br = pos.row + ortho[0];
+      const bc = pos.col + ortho[1];
+      if (!inBounds(br, bc)) continue;
+      if (board[br][bc] !== null) continue; // blocked
+      for (const [dr, dc] of diag) {
+        const nr = pos.row + dr;
+        const nc = pos.col + dc;
+        if (!inBounds(nr, nc)) continue;
+        const target = board[nr][nc];
+        if (target === null || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+    }
+  } else if (type === 'chariot') {
+    const directions = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    for (const [dr, dc] of directions) {
+      let nr = pos.row + dr;
+      let nc = pos.col + dc;
+      while (inBounds(nr, nc)) {
+        const target = board[nr][nc];
+        if (target === null) {
+          moves.push({ row: nr, col: nc });
+        } else {
+          if (target.color !== color) {
+            moves.push({ row: nr, col: nc });
+          }
+          break;
+        }
+        nr += dr;
+        nc += dc;
+      }
+    }
+  } else if (type === 'cannon') {
+    const directions = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    for (const [dr, dc] of directions) {
+      let nr = pos.row + dr;
+      let nc = pos.col + dc;
+      let screenFound = false;
+      while (inBounds(nr, nc)) {
+        const target = board[nr][nc];
+        if (!screenFound) {
+          if (target === null) {
+            moves.push({ row: nr, col: nc });
+          } else {
+            screenFound = true;
+          }
+        } else {
+          // After screen found, can only capture enemy
+          if (target !== null) {
+            if (target.color !== color) {
+              moves.push({ row: nr, col: nc });
+            }
+            break;
+          }
+        }
+        nr += dr;
+        nc += dc;
+      }
+    }
+  } else if (type === 'soldier') {
+    const hasCrossedRiver = color === 'red' ? pos.row >= 5 : pos.row <= 4;
+    if (color === 'red') {
+      // Forward for red is increasing row
+      const nr = pos.row + 1;
+      const nc = pos.col;
+      if (inBounds(nr, nc)) {
+        const target = board[nr][nc];
+        if (target === null || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+      if (hasCrossedRiver) {
+        // Can also move sideways
+        for (const dc of [-1, 1]) {
+          const sc = pos.col + dc;
+          if (inBounds(pos.row, sc)) {
+            const target = board[pos.row][sc];
+            if (target === null || target.color !== color) {
+              moves.push({ row: pos.row, col: sc });
+            }
+          }
+        }
+      }
+    } else {
+      // Forward for black is decreasing row
+      const nr = pos.row - 1;
+      const nc = pos.col;
+      if (inBounds(nr, nc)) {
+        const target = board[nr][nc];
+        if (target === null || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+      if (hasCrossedRiver) {
+        // Can also move sideways
+        for (const dc of [-1, 1]) {
+          const sc = pos.col + dc;
+          if (inBounds(pos.row, sc)) {
+            const target = board[pos.row][sc];
+            if (target === null || target.color !== color) {
+              moves.push({ row: pos.row, col: sc });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return moves;
+}
+
+export function isInCheck(board: BoardState, color: Color): boolean {
+  const generalPos = findGeneral(board, color);
+  if (generalPos === null) return false;
+
+  const opponent: Color = color === 'red' ? 'black' : 'red';
+
+  // Check if any opponent piece can attack the general
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 9; c++) {
+      const piece = board[r][c];
+      if (piece !== null && piece.color === opponent) {
+        const moves = getPseudoLegalMoves(board, { row: r, col: c });
+        for (const move of moves) {
+          if (move.row === generalPos.row && move.col === generalPos.col) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  // Check flying general rule: generals face each other with no pieces between
+  const opponentGeneralPos = findGeneral(board, opponent);
+  if (opponentGeneralPos !== null && opponentGeneralPos.col === generalPos.col) {
+    const minRow = Math.min(generalPos.row, opponentGeneralPos.row);
+    const maxRow = Math.max(generalPos.row, opponentGeneralPos.row);
+    let pieceBetween = false;
+    for (let r = minRow + 1; r < maxRow; r++) {
+      if (board[r][generalPos.col] !== null) {
+        pieceBetween = true;
+        break;
+      }
+    }
+    if (!pieceBetween) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function applyMove(board: BoardState, from: Position, to: Position): BoardState {
+  const newBoard = cloneBoard(board);
+  newBoard[to.row][to.col] = newBoard[from.row][from.col];
+  newBoard[from.row][from.col] = null;
+  return newBoard;
+}
+
+export function getLegalMoves(board: BoardState, pos: Position, activeColor: Color): Position[] {
+  const piece = board[pos.row][pos.col];
+  if (piece === null) return [];
+  if (piece.color !== activeColor) return [];
+
+  const pseudoMoves = getPseudoLegalMoves(board, pos);
+  const legalMoves: Position[] = [];
+
+  for (const move of pseudoMoves) {
+    const newBoard = applyMove(board, pos, move);
+    if (!isInCheck(newBoard, activeColor)) {
+      legalMoves.push(move);
+    }
+  }
+
+  return legalMoves;
+}
+
+function hasAnyLegalMoves(board: BoardState, color: Color): boolean {
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 9; c++) {
+      const piece = board[r][c];
+      if (piece !== null && piece.color === color) {
+        const moves = getLegalMoves(board, { row: r, col: c }, color);
+        if (moves.length > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isCheckmate(board: BoardState, color: Color): boolean {
+  if (!isInCheck(board, color)) return false;
+  return !hasAnyLegalMoves(board, color);
+}
+
+export function isStalemate(board: BoardState, color: Color): boolean {
+  if (isInCheck(board, color)) return false;
+  return !hasAnyLegalMoves(board, color);
+}
