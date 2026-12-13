@@ -1,0 +1,355 @@
+// bloom-deps:
+
+export type Color = 'red' | 'black';
+export type PieceType = 'general' | 'advisor' | 'elephant' | 'horse' | 'chariot' | 'cannon' | 'soldier';
+export interface Piece { type: PieceType; color: Color }
+export type BoardState = (Piece | null)[][];
+export interface Position { row: number; col: number }
+
+export function createInitialBoard(): BoardState {
+  const board: BoardState = Array.from({ length: 10 }, () => Array(9).fill(null));
+
+  // Red pieces (rows 0-4, home side)
+  // Row 0: Chariot, Horse, Elephant, Advisor, General, Advisor, Elephant, Horse, Chariot
+  const redBackRow: PieceType[] = ['chariot', 'horse', 'elephant', 'advisor', 'general', 'advisor', 'elephant', 'horse', 'chariot'];
+  for (let col = 0; col < 9; col++) {
+    board[0][col] = { type: redBackRow[col], color: 'red' };
+  }
+  // Row 2: Cannons at cols 1 and 7
+  board[2][1] = { type: 'cannon', color: 'red' };
+  board[2][7] = { type: 'cannon', color: 'red' };
+  // Row 3: Soldiers at cols 0, 2, 4, 6, 8
+  for (const col of [0, 2, 4, 6, 8]) {
+    board[3][col] = { type: 'soldier', color: 'red' };
+  }
+
+  // Black pieces (rows 5-9, home side)
+  // Row 9: Chariot, Horse, Elephant, Advisor, General, Advisor, Elephant, Horse, Chariot
+  const blackBackRow: PieceType[] = ['chariot', 'horse', 'elephant', 'advisor', 'general', 'advisor', 'elephant', 'horse', 'chariot'];
+  for (let col = 0; col < 9; col++) {
+    board[9][col] = { type: blackBackRow[col], color: 'black' };
+  }
+  // Row 7: Cannons at cols 1 and 7
+  board[7][1] = { type: 'cannon', color: 'black' };
+  board[7][7] = { type: 'cannon', color: 'black' };
+  // Row 6: Soldiers at cols 0, 2, 4, 6, 8
+  for (const col of [0, 2, 4, 6, 8]) {
+    board[6][col] = { type: 'soldier', color: 'black' };
+  }
+
+  return board;
+}
+
+function isInBounds(row: number, col: number): boolean {
+  return row >= 0 && row <= 9 && col >= 0 && col <= 8;
+}
+
+function opponent(color: Color): Color {
+  return color === 'red' ? 'black' : 'red';
+}
+
+function cloneBoard(board: BoardState): BoardState {
+  return board.map(row => [...row]);
+}
+
+function findGeneral(board: BoardState, color: Color): Position | null {
+  for (let row = 0; row < 10; row++) {
+    for (let col = 0; col < 9; col++) {
+      const piece = board[row][col];
+      if (piece && piece.type === 'general' && piece.color === color) {
+        return { row, col };
+      }
+    }
+  }
+  return null;
+}
+
+function getPseudoLegalMoves(board: BoardState, pos: Position): Position[] {
+  const piece = board[pos.row][pos.col];
+  if (!piece) return [];
+
+  const { type, color } = piece;
+  const moves: Position[] = [];
+
+  const addIfValid = (row: number, col: number) => {
+    if (!isInBounds(row, col)) return;
+    const target = board[row][col];
+    if (target && target.color === color) return;
+    moves.push({ row, col });
+  };
+
+  switch (type) {
+    case 'general': {
+      const palaceCols = [3, 4, 5];
+      const palaceRows = color === 'red' ? [0, 1, 2] : [7, 8, 9];
+      const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+      for (const [dr, dc] of dirs) {
+        const nr = pos.row + dr;
+        const nc = pos.col + dc;
+        if (palaceRows.includes(nr) && palaceCols.includes(nc)) {
+          const target = board[nr][nc];
+          if (!target || target.color !== color) {
+            moves.push({ row: nr, col: nc });
+          }
+        }
+      }
+      break;
+    }
+
+    case 'advisor': {
+      const palaceCols = [3, 4, 5];
+      const palaceRows = color === 'red' ? [0, 1, 2] : [7, 8, 9];
+      const dirs = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+      for (const [dr, dc] of dirs) {
+        const nr = pos.row + dr;
+        const nc = pos.col + dc;
+        if (palaceRows.includes(nr) && palaceCols.includes(nc)) {
+          const target = board[nr][nc];
+          if (!target || target.color !== color) {
+            moves.push({ row: nr, col: nc });
+          }
+        }
+      }
+      break;
+    }
+
+    case 'elephant': {
+      // Cannot cross river
+      const homeRows = color === 'red' ? [0, 1, 2, 3, 4] : [5, 6, 7, 8, 9];
+      const dirs = [[2, 2], [2, -2], [-2, 2], [-2, -2]];
+      for (const [dr, dc] of dirs) {
+        const nr = pos.row + dr;
+        const nc = pos.col + dc;
+        if (!isInBounds(nr, nc)) continue;
+        if (!homeRows.includes(nr)) continue;
+        // Check midpoint (blocker)
+        const midRow = pos.row + dr / 2;
+        const midCol = pos.col + dc / 2;
+        if (board[midRow][midCol]) continue;
+        const target = board[nr][nc];
+        if (!target || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+      break;
+    }
+
+    case 'horse': {
+      // One step orthogonal, then one step diagonal outward
+      // Blocked if the orthogonal step square is occupied
+      const horseMoves: [number, number, number, number][] = [
+        [-1, 0, -2, -1], [-1, 0, -2, 1],
+        [1, 0, 2, -1],   [1, 0, 2, 1],
+        [0, -1, -1, -2], [0, -1, 1, -2],
+        [0, 1, -1, 2],   [0, 1, 1, 2]
+      ];
+      for (const [br, bc, dr, dc] of horseMoves) {
+        const blockRow = pos.row + br;
+        const blockCol = pos.col + bc;
+        if (!isInBounds(blockRow, blockCol)) continue;
+        if (board[blockRow][blockCol]) continue;
+        const nr = pos.row + dr;
+        const nc = pos.col + dc;
+        if (!isInBounds(nr, nc)) continue;
+        const target = board[nr][nc];
+        if (!target || target.color !== color) {
+          moves.push({ row: nr, col: nc });
+        }
+      }
+      break;
+    }
+
+    case 'chariot': {
+      const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+      for (const [dr, dc] of dirs) {
+        let nr = pos.row + dr;
+        let nc = pos.col + dc;
+        while (isInBounds(nr, nc)) {
+          const target = board[nr][nc];
+          if (target) {
+            if (target.color !== color) {
+              moves.push({ row: nr, col: nc });
+            }
+            break;
+          }
+          moves.push({ row: nr, col: nc });
+          nr += dr;
+          nc += dc;
+        }
+      }
+      break;
+    }
+
+    case 'cannon': {
+      const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+      for (const [dr, dc] of dirs) {
+        let nr = pos.row + dr;
+        let nc = pos.col + dc;
+        let foundScreen = false;
+        while (isInBounds(nr, nc)) {
+          const target = board[nr][nc];
+          if (!foundScreen) {
+            if (target) {
+              foundScreen = true;
+            } else {
+              moves.push({ row: nr, col: nc });
+            }
+          } else {
+            if (target) {
+              if (target.color !== color) {
+                moves.push({ row: nr, col: nc });
+              }
+              break;
+            }
+          }
+          nr += dr;
+          nc += dc;
+        }
+      }
+      break;
+    }
+
+    case 'soldier': {
+      if (color === 'red') {
+        // Red soldiers move forward (increasing row)
+        const hasCrossedRiver = pos.row >= 5;
+        // Forward
+        addIfValid(pos.row + 1, pos.col);
+        if (hasCrossedRiver) {
+          // Sideways
+          addIfValid(pos.row, pos.col + 1);
+          addIfValid(pos.row, pos.col - 1);
+        }
+      } else {
+        // Black soldiers move forward (decreasing row)
+        const hasCrossedRiver = pos.row <= 4;
+        // Forward
+        addIfValid(pos.row - 1, pos.col);
+        if (hasCrossedRiver) {
+          // Sideways
+          addIfValid(pos.row, pos.col + 1);
+          addIfValid(pos.row, pos.col - 1);
+        }
+      }
+      break;
+    }
+  }
+
+  return moves;
+}
+
+function isFlyingGeneralCheck(board: BoardState, color: Color): boolean {
+  // Check if two generals face each other on the same column with no pieces between
+  const redGen = findGeneral(board, 'red');
+  const blackGen = findGeneral(board, 'black');
+  if (!redGen || !blackGen) return false;
+  if (redGen.col !== blackGen.col) return false;
+  // Same column - check if any piece is between them
+  const col = redGen.col;
+  const minRow = Math.min(redGen.row, blackGen.row);
+  const maxRow = Math.max(redGen.row, blackGen.row);
+  for (let row = minRow + 1; row < maxRow; row++) {
+    if (board[row][col]) return false;
+  }
+  return true;
+}
+
+export function isInCheck(board: BoardState, color: Color): boolean {
+  try {
+    const generalPos = findGeneral(board, color);
+    if (!generalPos) return false;
+
+    // Check flying general rule
+    if (isFlyingGeneralCheck(board, color)) return true;
+
+    // Check if any opponent piece can capture the general
+    const opp = opponent(color);
+    for (let row = 0; row < 10; row++) {
+      for (let col = 0; col < 9; col++) {
+        const piece = board[row][col];
+        if (!piece || piece.color !== opp) continue;
+        const moves = getPseudoLegalMoves(board, { row, col });
+        for (const move of moves) {
+          if (move.row === generalPos.row && move.col === generalPos.col) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  } catch (err) {
+    throw new Error(`isInCheck failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function getLegalMoves(board: BoardState, pos: Position, activeColor: Color): Position[] {
+  try {
+    const piece = board[pos.row][pos.col];
+    if (!piece) return [];
+    if (piece.color !== activeColor) return [];
+
+    const pseudoMoves = getPseudoLegalMoves(board, pos);
+    const legalMoves: Position[] = [];
+
+    for (const move of pseudoMoves) {
+      try {
+        const newBoard = applyMove(board, pos, move);
+        if (!isInCheck(newBoard, activeColor)) {
+          legalMoves.push(move);
+        }
+      } catch (err) {
+        // Skip moves that cause errors
+      }
+    }
+
+    return legalMoves;
+  } catch (err) {
+    throw new Error(`getLegalMoves failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function applyMove(board: BoardState, from: Position, to: Position): BoardState {
+  try {
+    const newBoard = cloneBoard(board);
+    const piece = newBoard[from.row][from.col];
+    newBoard[to.row][to.col] = piece;
+    newBoard[from.row][from.col] = null;
+    return newBoard;
+  } catch (err) {
+    throw new Error(`applyMove failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function isCheckmate(board: BoardState, color: Color): boolean {
+  try {
+    if (!isInCheck(board, color)) return false;
+    return !hasAnyLegalMove(board, color);
+  } catch (err) {
+    throw new Error(`isCheckmate failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function isStalemate(board: BoardState, color: Color): boolean {
+  try {
+    if (isInCheck(board, color)) return false;
+    return !hasAnyLegalMove(board, color);
+  } catch (err) {
+    throw new Error(`isStalemate failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function hasAnyLegalMove(board: BoardState, color: Color): boolean {
+  try {
+    for (let row = 0; row < 10; row++) {
+      for (let col = 0; col < 9; col++) {
+        const piece = board[row][col];
+        if (!piece || piece.color !== color) continue;
+        const moves = getLegalMoves(board, { row, col }, color);
+        if (moves.length > 0) return true;
+      }
+    }
+    return false;
+  } catch (err) {
+    throw new Error(`hasAnyLegalMove failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
