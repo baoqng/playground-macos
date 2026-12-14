@@ -1,0 +1,164 @@
+// bloom-deps:
+
+import type { Product, PriceRule, CartItem, Cart } from './types';
+
+export type { Product, PriceRule, CartItem, Cart };
+
+// src/catalog/types.ts
+export interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  basePrice: number;
+  category: string;
+  attributes: Record<string, string>;
+}
+
+export interface PriceRule {
+  id: string;
+  type: 'percentage_off' | 'fixed_off' | 'buy_x_get_y';
+  value: number;
+  minQty: number;
+  categoryFilter?: string;
+}
+
+export interface CartItem {
+  product: Product;
+  quantity: number;
+  appliedRules: PriceRule[];
+}
+
+export interface Cart {
+  id: string;
+  items: CartItem[];
+  customerId: string;
+  createdAt: string;
+}
+
+// src/catalog/formatPrice.ts
+export function formatPrice(cents: number): string {
+  return '$' + (cents / 100).toFixed(2);
+}
+
+// src/catalog/encodeSku.ts
+export function encodeSku(product: Product): string {
+  return product.sku.toUpperCase();
+}
+
+// src/catalog/applyPriceRule.ts
+export function applyPriceRule(item: CartItem, rule: PriceRule): CartItem {
+  let lineTotal: number;
+
+  if (rule.type === 'percentage_off') {
+    const unitPrice = Math.round(item.product.basePrice * (1 - rule.value / 100));
+    lineTotal = unitPrice * item.quantity;
+  } else if (rule.type === 'fixed_off') {
+    const unitPrice = Math.max(0, item.product.basePrice - rule.value);
+    lineTotal = unitPrice * item.quantity;
+  } else if (rule.type === 'buy_x_get_y') {
+    const freeUnits = Math.floor(item.quantity / (rule.minQty + 1));
+    const chargedUnits = item.quantity - freeUnits;
+    lineTotal = chargedUnits * item.product.basePrice;
+  } else {
+    lineTotal = item.product.basePrice * item.quantity;
+  }
+
+  return {
+    product: item.product,
+    quantity: item.quantity,
+    appliedRules: [...item.appliedRules, rule],
+  };
+}
+
+// src/catalog/calculateItemTotal.ts
+export function calculateItemTotal(item: CartItem): number {
+  let current: CartItem = {
+    product: item.product,
+    quantity: item.quantity,
+    appliedRules: [],
+  };
+
+  for (const rule of item.appliedRules) {
+    current = applyPriceRuleInternal(current, rule);
+  }
+
+  return computeLineTotal(current);
+}
+
+function applyPriceRuleInternal(item: CartItem, rule: PriceRule): CartItem {
+  return {
+    product: item.product,
+    quantity: item.quantity,
+    appliedRules: [...item.appliedRules, rule],
+  };
+}
+
+function computeLineTotal(item: CartItem): number {
+  let basePrice = item.product.basePrice;
+  let quantity = item.quantity;
+
+  for (const rule of item.appliedRules) {
+    if (rule.type === 'percentage_off') {
+      basePrice = Math.round(basePrice * (1 - rule.value / 100));
+    } else if (rule.type === 'fixed_off') {
+      basePrice = Math.max(0, basePrice - rule.value);
+    } else if (rule.type === 'buy_x_get_y') {
+      const freeUnits = Math.floor(quantity / (rule.minQty + 1));
+      const chargedUnits = quantity - freeUnits;
+      return chargedUnits * item.product.basePrice;
+    }
+  }
+
+  return basePrice * quantity;
+}
+
+// src/catalog/calculateCartTotal.ts
+export function calculateCartTotal(cart: Cart): number {
+  let total = 0;
+  for (const item of cart.items) {
+    total += calculateItemTotal(item);
+  }
+  return total;
+}
+
+// src/catalog/serializeCart.ts
+export function serializeCart(cart: Cart): string {
+  const itemStrings = cart.items.map((item) => {
+    return `${item.product.name} x${item.quantity} ${formatPrice(calculateItemTotal(item))}`;
+  });
+  return `cart:${cart.id}|${itemStrings.join(',')}|total:${formatPrice(calculateCartTotal(cart))}`;
+}
+
+// src/catalog/generateInvoice.ts
+export function generateInvoice(
+  cart: Cart,
+  taxRate: number,
+): { lineItems: string[]; subtotal: string; tax: string; total: string } {
+  const subtotalCents = calculateCartTotal(cart);
+  const taxCents = Math.round(subtotalCents * taxRate);
+  const totalCents = Math.round(subtotalCents * (1 + taxRate));
+
+  const lineItems = cart.items.map((item) => {
+    return `${item.product.name} x${item.quantity}: ${formatPrice(calculateItemTotal(item))}`;
+  });
+
+  return {
+    lineItems,
+    subtotal: formatPrice(subtotalCents),
+    tax: formatPrice(taxCents),
+    total: formatPrice(totalCents),
+  };
+}
+
+// src/catalog/searchProducts.ts
+export function searchProducts(catalog: Product[], query: string, category?: string): Product[] {
+  const lowerQuery = query.toLowerCase();
+  return catalog.filter((product) => {
+    const nameMatch = product.name.toLowerCase().includes(lowerQuery);
+    if (!nameMatch) return false;
+    if (category !== undefined) {
+      return product.category === category;
+    }
+    return true;
+  });
+}
