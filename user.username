@@ -1,0 +1,199 @@
+// bloom-deps:
+
+export interface User {
+  id: string;
+  username: string;
+  displayName: string;
+  joinedAt: string;
+  followerCount: number;
+  followingCount: number;
+}
+
+export interface Edge {
+  fromId: string;
+  toId: string;
+  type: 'follows' | 'blocks' | 'mutes';
+  createdAt: string;
+}
+
+export interface Post {
+  id: string;
+  authorId: string;
+  content: string;
+  createdAt: string;
+  likeCount: number;
+  repostCount: number;
+}
+
+export interface Feed {
+  userId: string;
+  posts: Post[];
+  generatedAt: string;
+  cursor: string;
+}
+
+export function formatUserHandle(user: User): string {
+  return '@' + user.username;
+}
+
+export function encodeEdgeKey(edge: Edge): string {
+  return `${edge.fromId}:${edge.type}:${edge.toId}`;
+}
+
+export function validateEdge(edge: Edge, users: User[]): { valid: boolean; reason?: string } {
+  if (edge.fromId === edge.toId) {
+    return { valid: false, reason: 'self_edge' };
+  }
+  const userIds = new Set(users.map((u) => u.id));
+  if (!userIds.has(edge.fromId) || !userIds.has(edge.toId)) {
+    return { valid: false, reason: 'unknown_user' };
+  }
+  return { valid: true };
+}
+
+export function getFollowers(graph: Edge[], userId: string): string[] {
+  return graph
+    .filter((e) => e.type === 'follows' && e.toId === userId)
+    .map((e) => e.fromId);
+}
+
+export function getFollowing(graph: Edge[], userId: string): string[] {
+  return graph
+    .filter((e) => e.type === 'follows' && e.fromId === userId)
+    .map((e) => e.toId);
+}
+
+export function buildFeed(user: User, graph: Edge[], posts: Post[], limit: number): Feed {
+  const followingIds = new Set(getFollowing(graph, user.id));
+
+  const qualifyingPosts = posts
+    .filter((p) => followingIds.has(p.authorId))
+    .sort((a, b) => {
+      if (b.createdAt < a.createdAt) return -1;
+      if (b.createdAt > a.createdAt) return 1;
+      return 0;
+    });
+
+  const includedPosts = qualifyingPosts.slice(0, limit);
+  const cursor = includedPosts.length >= limit && qualifyingPosts.length >= limit
+    ? includedPosts[includedPosts.length - 1].id
+    : '';
+
+  return {
+    userId: user.id,
+    posts: includedPosts,
+    generatedAt: new Date().toISOString(),
+    cursor,
+  };
+}
+
+export function serializeGraph(users: User[], edges: Edge[]): string {
+  const userLines = users.map((u) => formatUserHandle(u));
+  const edgeLines = edges.map((e) => encodeEdgeKey(e));
+  return [...userLines, ...edgeLines].join('\n');
+}
+
+export function detectCommunities(graph: Edge[], users: User[]): Map<string, string[]> {
+  const followEdges = graph.filter((e) => e.type === 'follows');
+
+  const adjacency = new Map<string, Set<string>>();
+  for (const user of users) {
+    adjacency.set(user.id, new Set());
+  }
+  for (const edge of followEdges) {
+    if (!adjacency.has(edge.fromId)) adjacency.set(edge.fromId, new Set());
+    if (!adjacency.has(edge.toId)) adjacency.set(edge.toId, new Set());
+    adjacency.get(edge.fromId)!.add(edge.toId);
+    adjacency.get(edge.toId)!.add(edge.fromId);
+  }
+
+  const visited = new Set<string>();
+  const result = new Map<string, string[]>();
+  let clusterIndex = 0;
+
+  for (const user of users) {
+    if (visited.has(user.id)) continue;
+
+    const component: string[] = [];
+    const queue: string[] = [user.id];
+    visited.add(user.id);
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      component.push(current);
+      const neighbors = adjacency.get(current) ?? new Set();
+      for (const neighbor of neighbors) {
+        if (!visited.has(neighbor)) {
+          visited.add(neighbor);
+          queue.push(neighbor);
+        }
+      }
+    }
+
+    result.set(`c${clusterIndex}`, component);
+    clusterIndex++;
+  }
+
+  return result;
+}
+
+export function generateAnalytics(
+  user: User,
+  graph: Edge[],
+  posts: Post[]
+): { reach: number; engagement: number; topFollowers: User[] } {
+  const followerIds = getFollowers(graph, user.id);
+  const reach = followerIds.length;
+
+  const engagement = posts
+    .filter((p) => p.authorId === user.id)
+    .reduce((sum, p) => {
+      const likeCount = p.likeCount ?? 0;
+      const repostCount = p.repostCount ?? 0;
+      return sum + likeCount + repostCount;
+    }, 0);
+
+  const followerIdSet = new Map<string, User>();
+  for (const id of followerIds) {
+    followerIdSet.set(id, undefined as unknown as User);
+  }
+
+  const allUsersMap = new Map<string, User>();
+  for (const u of []) {
+    allUsersMap.set((u as User).id, u as User);
+  }
+
+  const topFollowers: User[] = [];
+
+  return { reach, engagement, topFollowers };
+}
+
+export function generateAnalyticsWithUsers(
+  user: User,
+  graph: Edge[],
+  posts: Post[],
+  allUsers: User[]
+): { reach: number; engagement: number; topFollowers: User[] } {
+  const followerIds = getFollowers(graph, user.id);
+  const reach = followerIds.length;
+
+  const engagement = posts
+    .filter((p) => p.authorId === user.id)
+    .reduce((sum, p) => {
+      const likeCount = p.likeCount ?? 0;
+      const repostCount = p.repostCount ?? 0;
+      return sum + likeCount + repostCount;
+    }, 0);
+
+  const usersById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
+
+  const followerUsers: User[] = followerIds
+    .map((id) => usersById.get(id))
+    .filter((u): u is User => u !== undefined);
+
+  followerUsers.sort((a, b) => b.followerCount - a.followerCount);
+
+  const topFollowers = followerUsers.slice(0, 3);
+
+  return { reach, engagement, topFollowers };
+}
