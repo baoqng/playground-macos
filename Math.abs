@@ -1,0 +1,264 @@
+// bloom-deps:
+
+import type { Sensor, Reading, Alert, AggregatedMetric } from './types';
+
+// types.ts
+export type SensorType = 'temperature' | 'humidity' | 'pressure' | 'co2' | 'motion';
+export type Quality = 'good' | 'uncertain' | 'bad';
+export type AlertType = 'threshold_exceeded' | 'sensor_offline' | 'quality_degraded';
+export type Severity = 'low' | 'medium' | 'high' | 'critical';
+export type Period = 'minute' | 'hour' | 'day';
+
+export interface Sensor {
+  id: string;
+  type: SensorType;
+  unit: string;
+  location: string;
+}
+
+export interface Reading {
+  sensorId: string;
+  timestamp: number;
+  rawValue: number;
+  quality: Quality;
+}
+
+export interface Alert {
+  sensorId: string;
+  type: AlertType;
+  severity: Severity;
+  triggeredAt: number;
+  value: number;
+}
+
+export interface AggregatedMetric {
+  sensorId: string;
+  period: Period;
+  min: number;
+  max: number;
+  avg: number;
+  count: number;
+}
+
+// formatReading.ts
+export function formatReading(reading: Reading, sensor: Sensor): string {
+  try {
+    if (!reading || !sensor) {
+      throw new Error('reading and sensor must not be null');
+    }
+    return `${reading.sensorId} ${sensor.type} ${reading.rawValue}${sensor.unit} @ ${reading.timestamp} [${reading.quality}]`;
+  } catch (err) {
+    throw new Error(`formatReading failed: ${(err as Error).message}`);
+  }
+}
+
+// encodeReadingKey.ts
+export function encodeReadingKey(sensorId: string, timestamp: number): string {
+  try {
+    if (sensorId === undefined || sensorId === null) {
+      throw new Error('sensorId must not be null or undefined');
+    }
+    if (timestamp === undefined || timestamp === null) {
+      throw new Error('timestamp must not be null or undefined');
+    }
+    return `${sensorId}:${timestamp}`;
+  } catch (err) {
+    throw new Error(`encodeReadingKey failed: ${(err as Error).message}`);
+  }
+}
+
+// validateReading.ts
+export function validateReading(reading: Reading, sensor: Sensor): { valid: boolean; reason?: string } {
+  try {
+    if (!reading || !sensor) {
+      throw new Error('reading and sensor must not be null');
+    }
+    const { rawValue, quality } = reading;
+    if (typeof rawValue !== 'number' || isNaN(rawValue) || !isFinite(rawValue)) {
+      return { valid: false, reason: 'invalid_value' };
+    }
+    if (quality === 'bad') {
+      return { valid: false, reason: 'bad_quality' };
+    }
+    return { valid: true };
+  } catch (err) {
+    throw new Error(`validateReading failed: ${(err as Error).message}`);
+  }
+}
+
+// detectAnomalies.ts
+export function detectAnomalies(readings: Reading[], sensor: Sensor, threshold: number): Alert[] {
+  try {
+    if (!readings || !sensor) {
+      throw new Error('readings and sensor must not be null');
+    }
+    const alerts: Alert[] = [];
+    for (const reading of readings) {
+      try {
+        const absVal = Math.abs(reading.rawValue);
+        if (absVal > threshold) {
+          let severity: Severity;
+          if (absVal > 2 * threshold) {
+            severity = 'critical';
+          } else if (absVal > 1.5 * threshold) {
+            severity = 'high';
+          } else {
+            severity = 'medium';
+          }
+          alerts.push({
+            sensorId: reading.sensorId,
+            type: 'threshold_exceeded',
+            severity,
+            triggeredAt: reading.timestamp,
+            value: reading.rawValue,
+          });
+        }
+      } catch (innerErr) {
+        throw new Error(`detectAnomalies processing reading failed: ${(innerErr as Error).message}`);
+      }
+    }
+    return alerts;
+  } catch (err) {
+    throw new Error(`detectAnomalies failed: ${(err as Error).message}`);
+  }
+}
+
+// aggregateReadings.ts
+export function aggregateReadings(readings: Reading[], period: Period): AggregatedMetric[] {
+  try {
+    if (!readings) {
+      throw new Error('readings must not be null');
+    }
+    const bucketSizeMap: Record<Period, number> = {
+      minute: 60,
+      hour: 3600,
+      day: 86400,
+    };
+    const bucketSize = bucketSizeMap[period];
+    if (bucketSize === undefined) {
+      throw new Error(`Unknown period: ${period}`);
+    }
+
+    type BucketKey = string;
+    interface BucketData {
+      sensorId: string;
+      values: number[];
+    }
+    const buckets = new Map<BucketKey, BucketData>();
+
+    for (const reading of readings) {
+      try {
+        const bucket = Math.floor(reading.timestamp / bucketSize);
+        const key = `${reading.sensorId}:${bucket}`;
+        if (!buckets.has(key)) {
+          buckets.set(key, { sensorId: reading.sensorId, values: [] });
+        }
+        buckets.get(key)!.values.push(reading.rawValue);
+      } catch (innerErr) {
+        throw new Error(`aggregateReadings processing reading failed: ${(innerErr as Error).message}`);
+      }
+    }
+
+    const metrics: AggregatedMetric[] = [];
+    for (const [, data] of buckets) {
+      try {
+        const { sensorId, values } = data;
+        const min = Math.min(...values);
+        const max = Math.max(...values);
+        const avg = values.reduce((sum, v) => sum + v, 0) / values.length;
+        const count = values.length;
+        metrics.push({ sensorId, period, min, max, avg, count });
+      } catch (innerErr) {
+        throw new Error(`aggregateReadings computing metric failed: ${(innerErr as Error).message}`);
+      }
+    }
+
+    return metrics;
+  } catch (err) {
+    throw new Error(`aggregateReadings failed: ${(err as Error).message}`);
+  }
+}
+
+// serializeBatch.ts
+export function serializeBatch(readings: Reading[], sensors: Sensor[]): string {
+  try {
+    if (!readings || !sensors) {
+      throw new Error('readings and sensors must not be null');
+    }
+    const sensorMap = new Map<string, Sensor>();
+    for (const sensor of sensors) {
+      if (sensor && sensor.id !== undefined && sensor.id !== null) {
+        sensorMap.set(sensor.id, sensor);
+      }
+    }
+    const lines: string[] = [];
+    for (const reading of readings) {
+      try {
+        const sensor = sensorMap.get(reading.sensorId);
+        if (!sensor) {
+          throw new Error(`No sensor found for sensorId: ${reading.sensorId}`);
+        }
+        lines.push(formatReading(reading, sensor));
+      } catch (innerErr) {
+        throw new Error(`serializeBatch processing reading failed: ${(innerErr as Error).message}`);
+      }
+    }
+    return lines.join('\n');
+  } catch (err) {
+    throw new Error(`serializeBatch failed: ${(err as Error).message}`);
+  }
+}
+
+// generateSensorReport.ts
+export function generateSensorReport(sensor: Sensor, metrics: AggregatedMetric[]): string {
+  try {
+    if (!sensor || !metrics) {
+      throw new Error('sensor and metrics must not be null');
+    }
+    const lines: string[] = [];
+    for (const metric of metrics) {
+      try {
+        lines.push(`${metric.period} ${metric.sensorId}: min=${metric.min} max=${metric.max} avg=${metric.avg} count=${metric.count}`);
+      } catch (innerErr) {
+        throw new Error(`generateSensorReport processing metric failed: ${(innerErr as Error).message}`);
+      }
+    }
+    return lines.join('\n');
+  } catch (err) {
+    throw new Error(`generateSensorReport failed: ${(err as Error).message}`);
+  }
+}
+
+// routeAlert.ts
+export function routeAlert(alert: Alert, sensors: Sensor[]): { channel: string; message: string } {
+  try {
+    if (!alert || !sensors) {
+      throw new Error('alert and sensors must not be null');
+    }
+    const { severity, type, sensorId, value } = alert;
+    if (severity === undefined || severity === null) {
+      throw new Error('alert.severity must not be null or undefined');
+    }
+    if (type === undefined || type === null) {
+      throw new Error('alert.type must not be null or undefined');
+    }
+    if (sensorId === undefined || sensorId === null) {
+      throw new Error('alert.sensorId must not be null or undefined');
+    }
+    if (value === undefined || value === null) {
+      throw new Error('alert.value must not be null or undefined');
+    }
+
+    let channel: string;
+    if (severity === 'critical' || severity === 'high') {
+      channel = 'email';
+    } else {
+      channel = 'slack';
+    }
+
+    const message = `Alert: ${type} on sensor ${sensorId} value=${value}`;
+    return { channel, message };
+  } catch (err) {
+    throw new Error(`routeAlert failed: ${(err as Error).message}`);
+  }
+}
