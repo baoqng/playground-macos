@@ -1,0 +1,157 @@
+// bloom-deps:
+
+export interface Variant {
+  id: string;
+  chromosome: string;
+  position: number;
+  ref: string;
+  alt: string;
+  type: 'SNP' | 'insertion' | 'deletion' | 'CNV';
+}
+
+export interface Sample {
+  id: string;
+  patientId: string;
+  collectedAt: string;
+  quality: number;
+}
+
+export interface Annotation {
+  variantId: string;
+  gene: string;
+  impact: 'benign' | 'likely_benign' | 'uncertain' | 'likely_pathogenic' | 'pathogenic';
+  frequency: number;
+}
+
+export interface Report {
+  sampleId: string;
+  variants: Variant[];
+  annotations: Annotation[];
+  generatedAt: string;
+  qualityScore: number;
+}
+
+// src/formatVariant.ts
+export function formatVariant(variant: Variant): string {
+  return `chr${variant.chromosome}:g.${variant.position}${variant.ref}>${variant.alt}`;
+}
+
+// src/encodeVariantKey.ts
+export function encodeVariantKey(variant: Variant): string {
+  return `${variant.chromosome}:${variant.position}:${variant.ref}>${variant.alt}`;
+}
+
+// src/validateVariant.ts
+export function validateVariant(variant: Variant): { valid: boolean; reason?: string } {
+  if (variant.position <= 0) {
+    return { valid: false, reason: 'invalid_position' };
+  }
+
+  if (variant.ref === variant.alt) {
+    return { valid: false, reason: 'ref_equals_alt' };
+  }
+
+  const validBases = /^[ACGTNacgtn]+$/;
+  if (!validBases.test(variant.ref) || !validBases.test(variant.alt)) {
+    return { valid: false, reason: 'invalid_bases' };
+  }
+
+  return { valid: true };
+}
+
+// src/annotateVariant.ts
+export function annotateVariant(variant: Variant, database: Annotation[]): Annotation | null {
+  if (!database || database.length === 0) {
+    return null;
+  }
+
+  const found = database.find((annotation) => annotation.variantId === variant.id);
+  return found !== undefined ? found : null;
+}
+
+// src/filterVariants.ts
+export function filterVariants(
+  variants: Variant[],
+  sample: Sample,
+  minQuality: number,
+  impactFilter: string[],
+  annotations: Annotation[]
+): Variant[] {
+  if (sample.quality < minQuality) {
+    return [];
+  }
+
+  const result: Variant[] = [];
+
+  for (const variant of variants) {
+    const annotation = annotateVariant(variant, annotations);
+
+    if (annotation === null) {
+      continue;
+    }
+
+    if (impactFilter.length > 0 && !impactFilter.includes(annotation.impact)) {
+      continue;
+    }
+
+    result.push(variant);
+  }
+
+  return result;
+}
+
+// src/serializeSample.ts
+export function serializeSample(sample: Sample, variants: Variant[]): string {
+  const formattedVariants = variants.map((variant) => formatVariant(variant)).join(',');
+  return `${sample.id}|${sample.collectedAt}|variants:${formattedVariants}`;
+}
+
+// src/generateReport.ts
+export function generateReport(sample: Sample, variants: Variant[], annotations: Annotation[]): Report {
+  return {
+    sampleId: sample.id,
+    variants: variants,
+    annotations: annotations,
+    generatedAt: new Date().toISOString(),
+    qualityScore: sample.quality,
+  };
+}
+
+// src/compareVariants.ts
+export function compareVariants(
+  a: Variant[],
+  b: Variant[]
+): { onlyInA: Variant[]; onlyInB: Variant[]; shared: Variant[] } {
+  const keysA = new Map<string, Variant>();
+  const keysB = new Map<string, Variant>();
+
+  for (const variant of a) {
+    const key = encodeVariantKey(variant);
+    keysA.set(key, variant);
+  }
+
+  for (const variant of b) {
+    const key = encodeVariantKey(variant);
+    keysB.set(key, variant);
+  }
+
+  const onlyInA: Variant[] = [];
+  const onlyInB: Variant[] = [];
+  const shared: Variant[] = [];
+
+  for (const [key, variant] of keysA.entries()) {
+    if (keysB.has(key)) {
+      shared.push(variant);
+    } else {
+      onlyInA.push(variant);
+    }
+  }
+
+  for (const [key, variant] of keysB.entries()) {
+    if (!keysA.has(key)) {
+      onlyInB.push(variant);
+    }
+  }
+
+  return { onlyInA, onlyInB, shared };
+}
