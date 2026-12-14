@@ -1,0 +1,571 @@
+// bloom-deps:
+
+export type Token = {
+  type: 'number' | 'identifier' | 'operator' | 'lparen' | 'rparen' | 'eof';
+  value: string;
+  line: number;
+  col: number;
+};
+
+export type ASTNode = {
+  type: 'literal' | 'identifier' | 'binary' | 'unary' | 'call';
+  value?: string | number;
+  operator?: string;
+  left?: ASTNode;
+  right?: ASTNode;
+  args?: ASTNode[];
+};
+
+export type Symbol = {
+  name: string;
+  type: 'variable' | 'function' | 'constant';
+  valueType: 'number' | 'string' | 'boolean';
+};
+
+export type CompileError = {
+  line: number;
+  col: number;
+  message: string;
+  severity: 'error' | 'warning';
+};
+
+export function formatToken(token: Token): string {
+  if (token === null || token === undefined || typeof token !== 'object') {
+    throw new TypeError('formatToken: token must be a non-null object');
+  }
+  if (typeof token.type !== 'string' || typeof token.value !== 'string' ||
+      typeof token.line !== 'number' || typeof token.col !== 'number') {
+    throw new TypeError('formatToken: token has invalid shape');
+  }
+  const typeStr = token.type.toUpperCase();
+  return `${typeStr}(${token.value}) at ${token.line}:${token.col}`;
+}
+
+export function encodeNodeType(node: ASTNode): string {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    throw new TypeError('encodeNodeType: node must be a non-null object');
+  }
+  if (typeof node.type !== 'string') {
+    throw new TypeError('encodeNodeType: node.type must be a string');
+  }
+  const map: Record<string, string> = {
+    literal: 'LITERAL',
+    identifier: 'IDENTIFIER',
+    binary: 'BINARY',
+    unary: 'UNARY',
+    call: 'CALL',
+  };
+  const result = map[node.type];
+  if (result === undefined) {
+    throw new TypeError(`encodeNodeType: unknown node type '${node.type}'`);
+  }
+  return result;
+}
+
+export function tokenize(source: string): Token[] {
+  if (source === null || source === undefined || typeof source !== 'string') {
+    throw new TypeError('tokenize: source must be a string');
+  }
+
+  const tokens: Token[] = [];
+  let pos = 0;
+  let line = 1;
+  let col = 1;
+
+  while (pos < source.length) {
+    const ch = source[pos];
+
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      pos++;
+      col++;
+      continue;
+    }
+
+    if (ch === '\n') {
+      pos++;
+      line++;
+      col = 1;
+      continue;
+    }
+
+    if (ch >= '0' && ch <= '9') {
+      const startCol = col;
+      const startLine = line;
+      let num = '';
+      while (pos < source.length && source[pos] >= '0' && source[pos] <= '9') {
+        num += source[pos];
+        pos++;
+        col++;
+      }
+      tokens.push({ type: 'number', value: num, line: startLine, col: startCol });
+      continue;
+    }
+
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_') {
+      const startCol = col;
+      const startLine = line;
+      let ident = '';
+      while (
+        pos < source.length &&
+        ((source[pos] >= 'a' && source[pos] <= 'z') ||
+          (source[pos] >= 'A' && source[pos] <= 'Z') ||
+          (source[pos] >= '0' && source[pos] <= '9') ||
+          source[pos] === '_')
+      ) {
+        ident += source[pos];
+        pos++;
+        col++;
+      }
+      tokens.push({ type: 'identifier', value: ident, line: startLine, col: startCol });
+      continue;
+    }
+
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/') {
+      tokens.push({ type: 'operator', value: ch, line, col });
+      pos++;
+      col++;
+      continue;
+    }
+
+    if (ch === '(') {
+      tokens.push({ type: 'lparen', value: '(', line, col });
+      pos++;
+      col++;
+      continue;
+    }
+
+    if (ch === ')') {
+      tokens.push({ type: 'rparen', value: ')', line, col });
+      pos++;
+      col++;
+      continue;
+    }
+
+    // Unrecognised character
+    tokens.push({ type: 'identifier', value: ch, line, col });
+    pos++;
+    col++;
+  }
+
+  tokens.push({ type: 'eof', value: '', line, col });
+  return tokens;
+}
+
+export function parse(tokens: Token[]): { ast: ASTNode | null; errors: CompileError[] } {
+  if (!Array.isArray(tokens)) {
+    throw new TypeError('parse: tokens must be an array');
+  }
+
+  let pos = 0;
+
+  function peek(): Token {
+    return tokens[pos] ?? { type: 'eof', value: '', line: 0, col: 0 };
+  }
+
+  function consume(): Token {
+    const t = tokens[pos];
+    pos++;
+    return t;
+  }
+
+  function makeError(tok: Token, message: string): CompileError {
+    return { line: tok.line, col: tok.col, message, severity: 'error' };
+  }
+
+  function parseExpression(): { node: ASTNode | null; errors: CompileError[] } {
+    return parseAddSub();
+  }
+
+  function parseAddSub(): { node: ASTNode | null; errors: CompileError[] } {
+    const left = parseMulDiv();
+    if (left.node === null) return left;
+
+    let currentNode = left.node;
+    const errors: CompileError[] = [...left.errors];
+
+    while (peek().type === 'operator' && (peek().value === '+' || peek().value === '-')) {
+      const op = consume();
+      const right = parseMulDiv();
+      if (right.node === null) {
+        errors.push(...right.errors);
+        return { node: null, errors };
+      }
+      errors.push(...right.errors);
+      currentNode = {
+        type: 'binary',
+        operator: op.value,
+        left: currentNode,
+        right: right.node,
+      };
+    }
+
+    return { node: currentNode, errors };
+  }
+
+  function parseMulDiv(): { node: ASTNode | null; errors: CompileError[] } {
+    const left = parseUnary();
+    if (left.node === null) return left;
+
+    let currentNode = left.node;
+    const errors: CompileError[] = [...left.errors];
+
+    while (peek().type === 'operator' && (peek().value === '*' || peek().value === '/')) {
+      const op = consume();
+      const right = parseUnary();
+      if (right.node === null) {
+        errors.push(...right.errors);
+        return { node: null, errors };
+      }
+      errors.push(...right.errors);
+      currentNode = {
+        type: 'binary',
+        operator: op.value,
+        left: currentNode,
+        right: right.node,
+      };
+    }
+
+    return { node: currentNode, errors };
+  }
+
+  function parseUnary(): { node: ASTNode | null; errors: CompileError[] } {
+    if (peek().type === 'operator' && peek().value === '-') {
+      const op = consume();
+      const operand = parseUnary();
+      if (operand.node === null) {
+        return operand;
+      }
+      return {
+        node: { type: 'unary', operator: op.value, left: operand.node },
+        errors: operand.errors,
+      };
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): { node: ASTNode | null; errors: CompileError[] } {
+    const tok = peek();
+
+    if (tok.type === 'number') {
+      consume();
+      return {
+        node: { type: 'literal', value: parseInt(tok.value, 10) },
+        errors: [],
+      };
+    }
+
+    if (tok.type === 'identifier') {
+      consume();
+      // Check for zero-argument function call
+      if (peek().type === 'lparen') {
+        consume(); // consume '('
+        if (peek().type === 'rparen') {
+          consume(); // consume ')'
+          return {
+            node: { type: 'call', value: tok.value, args: [] },
+            errors: [],
+          };
+        } else {
+          const badTok = peek();
+          return {
+            node: null,
+            errors: [makeError(badTok, `Expected ')' after '(' in function call, got '${badTok.value}'`)],
+          };
+        }
+      }
+      return {
+        node: { type: 'identifier', value: tok.value },
+        errors: [],
+      };
+    }
+
+    if (tok.type === 'lparen') {
+      consume();
+      const inner = parseExpression();
+      if (inner.node === null) return inner;
+      if (peek().type !== 'rparen') {
+        const badTok = peek();
+        return {
+          node: null,
+          errors: [...inner.errors, makeError(badTok, `Expected ')', got '${badTok.value}'`)],
+        };
+      }
+      consume(); // consume ')'
+      return { node: inner.node, errors: inner.errors };
+    }
+
+    return {
+      node: null,
+      errors: [makeError(tok, `Unexpected token '${tok.value}'`)],
+    };
+  }
+
+  try {
+    const result = parseExpression();
+    if (result.node !== null && peek().type !== 'eof') {
+      const badTok = peek();
+      return {
+        ast: null,
+        errors: [makeError(badTok, `Unexpected token '${badTok.value}'`)],
+      };
+    }
+    return { ast: result.node, errors: result.errors };
+  } catch (err) {
+    return { ast: null, errors: [{ line: 0, col: 0, message: String(err), severity: 'error' }] };
+  }
+}
+
+export function resolveSymbols(
+  ast: ASTNode,
+  scope: Symbol[]
+): { resolved: ASTNode; errors: CompileError[] } {
+  if (ast === null || ast === undefined || typeof ast !== 'object') {
+    throw new TypeError('resolveSymbols: ast must be a non-null object');
+  }
+  if (!Array.isArray(scope)) {
+    throw new TypeError('resolveSymbols: scope must be an array');
+  }
+
+  const errors: CompileError[] = [];
+
+  function walk(node: ASTNode): void {
+    try {
+      if (node.type === 'identifier') {
+        const name = node.value as string;
+        if (name === null || name === undefined) return;
+        const found = scope.find((s) => s.name === name);
+        if (!found) {
+          errors.push({
+            line: 0,
+            col: 0,
+            message: `Undefined symbol: ${name}`,
+            severity: 'error',
+          });
+        }
+      } else if (node.type === 'call') {
+        const name = node.value as string;
+        if (name === null || name === undefined) return;
+        const found = scope.find((s) => s.name === name);
+        if (!found) {
+          errors.push({
+            line: 0,
+            col: 0,
+            message: `Undefined symbol: ${name}`,
+            severity: 'error',
+          });
+        }
+        if (Array.isArray(node.args)) {
+          for (const arg of node.args) {
+            walk(arg);
+          }
+        }
+      } else if (node.type === 'binary') {
+        if (node.left) walk(node.left);
+        if (node.right) walk(node.right);
+      } else if (node.type === 'unary') {
+        if (node.left) walk(node.left);
+      }
+    } catch (err) {
+      errors.push({ line: 0, col: 0, message: `resolveSymbols walk error: ${String(err)}`, severity: 'error' });
+    }
+  }
+
+  try {
+    walk(ast);
+  } catch (err) {
+    errors.push({ line: 0, col: 0, message: `resolveSymbols error: ${String(err)}`, severity: 'error' });
+  }
+
+  return { resolved: ast, errors };
+}
+
+export function typeCheck(
+  ast: ASTNode,
+  scope: Symbol[]
+): { valid: boolean; errors: CompileError[] } {
+  if (ast === null || ast === undefined || typeof ast !== 'object') {
+    throw new TypeError('typeCheck: ast must be a non-null object');
+  }
+  if (!Array.isArray(scope)) {
+    throw new TypeError('typeCheck: scope must be an array');
+  }
+
+  const errors: CompileError[] = [];
+
+  function isNumeric(node: ASTNode): boolean | null {
+    if (node.type === 'literal') {
+      return true;
+    }
+    if (node.type === 'identifier') {
+      const name = node.value as string;
+      if (name === null || name === undefined) return null;
+      const sym = scope.find((s) => s.name === name);
+      if (!sym) return null; // unknown, skip
+      return sym.valueType === 'number';
+    }
+    if (node.type === 'call') {
+      const name = node.value as string;
+      if (name === null || name === undefined) return null;
+      const sym = scope.find((s) => s.name === name);
+      if (!sym) return null;
+      return sym.valueType === 'number';
+    }
+    if (node.type === 'binary') {
+      return checkBinary(node);
+    }
+    if (node.type === 'unary') {
+      return checkUnary(node);
+    }
+    return null;
+  }
+
+  function checkBinary(node: ASTNode): boolean {
+    let valid = true;
+    if (node.left) {
+      const leftNum = isNumeric(node.left);
+      if (leftNum === false) {
+        errors.push({
+          line: 0,
+          col: 0,
+          message: `Type error: operand of '${node.operator}' must be numeric`,
+          severity: 'error',
+        });
+        valid = false;
+      }
+      // recurse for nested
+      if (node.left.type === 'binary') checkBinary(node.left);
+      if (node.left.type === 'unary') checkUnary(node.left);
+    }
+    if (node.right) {
+      const rightNum = isNumeric(node.right);
+      if (rightNum === false) {
+        errors.push({
+          line: 0,
+          col: 0,
+          message: `Type error: operand of '${node.operator}' must be numeric`,
+          severity: 'error',
+        });
+        valid = false;
+      }
+      if (node.right.type === 'binary') checkBinary(node.right);
+      if (node.right.type === 'unary') checkUnary(node.right);
+    }
+    return valid;
+  }
+
+  function checkUnary(node: ASTNode): boolean {
+    let valid = true;
+    if (node.left) {
+      const operandNum = isNumeric(node.left);
+      if (operandNum === false) {
+        errors.push({
+          line: 0,
+          col: 0,
+          message: `Type error: operand of unary '${node.operator}' must be numeric`,
+          severity: 'error',
+        });
+        valid = false;
+      }
+      if (node.left.type === 'binary') checkBinary(node.left);
+      if (node.left.type === 'unary') checkUnary(node.left);
+    }
+    return valid;
+  }
+
+  try {
+    if (ast.type === 'binary') {
+      checkBinary(ast);
+    } else if (ast.type === 'unary') {
+      checkUnary(ast);
+    }
+    // For other root types, no type errors at root level
+  } catch (err) {
+    errors.push({ line: 0, col: 0, message: `typeCheck error: ${String(err)}`, severity: 'error' });
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+export function serializeAST(node: ASTNode): string {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    throw new TypeError('serializeAST: node must be a non-null object');
+  }
+
+  try {
+    const tag = encodeNodeType(node);
+
+    if (node.type === 'literal') {
+      return `(${tag} ${node.value})`;
+    }
+
+    if (node.type === 'identifier') {
+      return `(${tag} ${node.value})`;
+    }
+
+    if (node.type === 'binary') {
+      const left = node.left ? serializeAST(node.left) : '()';
+      const right = node.right ? serializeAST(node.right) : '()';
+      return `(${tag} ${node.operator} ${left} ${right})`;
+    }
+
+    if (node.type === 'unary') {
+      const operand = node.left ? serializeAST(node.left) : '()';
+      return `(${tag} ${node.operator} ${operand})`;
+    }
+
+    if (node.type === 'call') {
+      const args = Array.isArray(node.args) ? node.args.map(serializeAST).join(' ') : '';
+      if (args.length > 0) {
+        return `(${tag} ${node.value} ${args})`;
+      }
+      return `(${tag} ${node.value})`;
+    }
+
+    return `(${tag})`;
+  } catch (err) {
+    throw new TypeError(`serializeAST error: ${String(err)}`);
+  }
+}
+
+export function generateErrors(errors: CompileError[], tokens: Token[]): string {
+  if (!Array.isArray(errors)) {
+    throw new TypeError('generateErrors: errors must be an array');
+  }
+  if (!Array.isArray(tokens)) {
+    throw new TypeError('generateErrors: tokens must be an array');
+  }
+
+  const lines: string[] = [];
+
+  for (const error of errors) {
+    try {
+      const severity = error.severity.toUpperCase();
+      const message = error.message;
+
+      // Try exact match first
+      let matchedToken: Token | undefined = tokens.find(
+        (t) => t.line === error.line && t.col === error.col
+      );
+
+      if (!matchedToken) {
+        // Try first token on same line
+        matchedToken = tokens.find((t) => t.line === error.line);
+      }
+
+      if (matchedToken) {
+        try {
+          const formatted = formatToken(matchedToken);
+          lines.push(`${severity}: ${message} [${formatted}]`);
+        } catch (fmtErr) {
+          lines.push(`${severity}: ${message}`);
+        }
+      } else {
+        lines.push(`${severity}: ${message}`);
+      }
+    } catch (err) {
+      lines.push(`ERROR: ${String(err)}`);
+    }
+  }
+
+  return lines.join('\n');
+}
