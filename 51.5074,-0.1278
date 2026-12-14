@@ -1,0 +1,10 @@
+// src/formatDistance.ts
+
+// Examples:
+//   formatDistance(12.4) => '12.4 km'
+//   formatDistance(0.5) => '0.5 km'
+// Related: formatCoordinate(51.5074, -0.1278) => '51.5074,-0.1278'
+
+export function formatDistance(km: number): string {
+  return `${km} km`;
+}
