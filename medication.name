@@ -1,0 +1,140 @@
+// bloom-deps:
+
+export type DoseUnit = 'mg' | 'ml' | 'units';
+
+export interface Medication {
+  id: string;
+  name: string;
+  doseUnit: DoseUnit;
+  stockQty: number;
+}
+
+export interface Patient {
+  id: string;
+  name: string;
+  weightKg: number;
+  allergies: string[];
+}
+
+export interface Prescription {
+  id: string;
+  patientId: string;
+  medicationId: string;
+  doseAmount: number;
+  frequency: 'once' | 'twice_daily' | 'three_times_daily' | 'four_times_daily';
+  durationDays: number;
+}
+
+export interface DispenseRecord {
+  prescriptionId: string;
+  dispensedAt: string;
+  quantityDispensed: number;
+  batchNumber: string;
+}
+
+// formatDose.ts
+export function formatDose(amount: number, unit: string): string {
+  return `${amount}${unit}`;
+}
+
+// calculateTotalDose.ts
+export function calculateTotalDose(prescription: Prescription): number {
+  const frequencyMap: Record<Prescription['frequency'], number> = {
+    once: 1,
+    twice_daily: 2,
+    three_times_daily: 3,
+    four_times_daily: 4,
+  };
+
+  const multiplier = frequencyMap[prescription.frequency];
+  return prescription.doseAmount * multiplier * prescription.durationDays;
+}
+
+// checkAllergy.ts
+export function checkAllergy(patient: Patient, medication: Medication): boolean {
+  const medNameLower = medication.name.toLowerCase();
+  return patient.allergies.some(
+    (allergy) => allergy.toLowerCase() === medNameLower
+  );
+}
+
+// validatePrescription.ts
+export function validatePrescription(
+  patient: Patient,
+  med: Medication,
+  prescription: Prescription
+): { valid: boolean; reason?: string } {
+  if (prescription.doseAmount <= 0) {
+    return { valid: false, reason: 'invalid_dose' };
+  }
+
+  if (prescription.durationDays <= 0) {
+    return { valid: false, reason: 'invalid_duration' };
+  }
+
+  if (checkAllergy(patient, med)) {
+    return { valid: false, reason: 'allergy' };
+  }
+
+  return { valid: true };
+}
+
+// dispenseMedication.ts
+export function dispenseMedication(
+  inventory: Medication[],
+  prescription: Prescription,
+  batchNumber: string
+): { inventory: Medication[]; record: DispenseRecord } {
+  const totalDose = calculateTotalDose(prescription);
+
+  const updatedInventory = inventory.map((med) => ({ ...med }));
+
+  const matchingMed = updatedInventory.find(
+    (med) => med.id === prescription.medicationId
+  );
+
+  if (!matchingMed) {
+    throw new Error(
+      `Medication with id '${prescription.medicationId}' not found in inventory`
+    );
+  }
+
+  if (matchingMed.stockQty < totalDose) {
+    throw new Error(
+      `Insufficient stock for medication '${matchingMed.name}': required ${totalDose}, available ${matchingMed.stockQty}`
+    );
+  }
+
+  matchingMed.stockQty -= totalDose;
+
+  const record: DispenseRecord = {
+    prescriptionId: prescription.id,
+    dispensedAt: new Date().toISOString(),
+    quantityDispensed: totalDose,
+    batchNumber,
+  };
+
+  return { inventory: updatedInventory, record };
+}
+
+// serializePrescription.ts
+export function serializePrescription(
+  prescription: Prescription,
+  medication: Medication
+): string {
+  const doseStr = formatDose(prescription.doseAmount, medication.doseUnit);
+  return `${medication.name} ${doseStr} ${prescription.frequency} x${prescription.durationDays}d`;
+}
+
+// generateDispenseReport.ts
+export function generateDispenseReport(
+  records: DispenseRecord[],
+  inventory: Medication[]
+): string {
+  return records
+    .map(
+      (record) =>
+        `${record.batchNumber}: ${record.quantityDispensed} units dispensed at ${record.dispensedAt}`
+    )
+    .join('\n');
+}
