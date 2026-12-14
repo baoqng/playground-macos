@@ -1,0 +1,267 @@
+// bloom-deps:
+
+import { v4 as uuidv4 } from 'uuid';
+
+// src/types.ts
+export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+export type EntryType = 'debit' | 'credit';
+
+export interface Account {
+  id: string;
+  name: string;
+  type: AccountType;
+  balance: number;
+}
+
+export interface Entry {
+  accountId: string;
+  amount: number;
+  type: EntryType;
+}
+
+export interface Transaction {
+  id: string;
+  date: string;
+  entries: Entry[];
+  memo: string;
+}
+
+export interface TrialBalance {
+  totalDebits: number;
+  totalCredits: number;
+  accounts: Account[];
+}
+
+// src/formatAmount.ts
+export function formatAmount(amount: number): string {
+  try {
+    const dollars = Math.floor(Math.abs(amount) / 100);
+    const cents = Math.abs(amount) % 100;
+    const sign = amount < 0 ? '-' : '';
+    return `${sign}$${dollars}.${cents.toString().padStart(2, '0')}`;
+  } catch (err) {
+    throw new Error(`formatAmount failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/createEntry.ts
+export function createEntry(accountId: string, amount: number, type: 'debit' | 'credit'): import('./types').Entry {
+  try {
+    if (amount == null) {
+      throw new Error('amount is required');
+    }
+    if (amount < 0) {
+      throw new Error(`amount must be a non-negative cent-integer, got ${amount}`);
+    }
+    if (!accountId) {
+      throw new Error('accountId is required');
+    }
+    return {
+      accountId,
+      amount,
+      type,
+    };
+  } catch (err) {
+    throw new Error(`createEntry failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/createTransaction.ts
+import type { Entry, Transaction } from './types';
+
+export function createTransaction(date: string, memo: string, entries: Entry[]): Transaction {
+  try {
+    if (!date) {
+      throw new Error('date is required');
+    }
+    if (memo == null) {
+      throw new Error('memo is required');
+    }
+    if (!entries || entries.length === 0) {
+      throw new Error('entries are required');
+    }
+
+    let totalDebits = 0;
+    let totalCredits = 0;
+
+    for (const entry of entries) {
+      if (entry.amount == null || entry.amount < 0) {
+        throw new Error(`Entry amount must be a non-negative cent-integer, got ${entry.amount}`);
+      }
+      if (entry.type === 'debit') {
+        totalDebits += entry.amount;
+      } else if (entry.type === 'credit') {
+        totalCredits += entry.amount;
+      } else {
+        throw new Error(`Unknown entry type: ${entry.type}`);
+      }
+    }
+
+    if (totalDebits !== totalCredits) {
+      throw new Error(
+        `Transaction is unbalanced: total debits (${totalDebits}) do not equal total credits (${totalCredits})`
+      );
+    }
+
+    const id = crypto.randomUUID ? crypto.randomUUID() : `txn-${Math.random().toString(36).slice(2)}`;
+
+    return {
+      id,
+      date,
+      entries,
+      memo,
+    };
+  } catch (err) {
+    throw new Error(`createTransaction failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/postTransaction.ts
+import type { Account, Transaction } from './types';
+
+export function postTransaction(ledger: Account[], tx: Transaction): Account[] {
+  try {
+    if (!ledger) {
+      throw new Error('ledger is required');
+    }
+    if (!tx) {
+      throw new Error('transaction is required');
+    }
+    if (!tx.entries || tx.entries.length === 0) {
+      throw new Error('transaction must have entries');
+    }
+
+    const updatedLedger: Account[] = ledger.map((account) => ({ ...account }));
+
+    let totalDebits = 0;
+    let totalCredits = 0;
+
+    for (const entry of tx.entries) {
+      if (entry.amount == null || entry.amount < 0) {
+        throw new Error(`Entry amount must be a non-negative cent-integer, got ${entry.amount}`);
+      }
+
+      const account = updatedLedger.find((a) => a.id === entry.accountId);
+      if (!account) {
+        throw new Error(`Account not found for id: ${entry.accountId}`);
+      }
+
+      const isDebitNormal = account.type === 'asset' || account.type === 'expense';
+
+      if (isDebitNormal) {
+        if (entry.type === 'debit') {
+          account.balance += entry.amount;
+        } else {
+          account.balance -= entry.amount;
+        }
+      } else {
+        if (entry.type === 'credit') {
+          account.balance += entry.amount;
+        } else {
+          account.balance -= entry.amount;
+        }
+      }
+
+      if (entry.type === 'debit') {
+        totalDebits += entry.amount;
+      } else {
+        totalCredits += entry.amount;
+      }
+    }
+
+    if (totalDebits !== totalCredits) {
+      throw new Error(
+        `postTransaction validation failed: total debits (${totalDebits}) do not equal total credits (${totalCredits})`
+      );
+    }
+
+    return updatedLedger;
+  } catch (err) {
+    throw new Error(`postTransaction failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/getAccountBalance.ts
+import type { Account } from './types';
+
+export function getAccountBalance(ledger: Account[], accountId: string): number {
+  try {
+    if (!ledger) {
+      throw new Error('ledger is required');
+    }
+    if (!accountId) {
+      throw new Error('accountId is required');
+    }
+
+    const account = ledger.find((a) => a.id === accountId);
+    if (account == null) {
+      throw new Error(`Account not found for id: ${accountId}`);
+    }
+
+    return account.balance;
+  } catch (err) {
+    throw new Error(`getAccountBalance failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/generateTrialBalance.ts
+import type { Account, TrialBalance } from './types';
+
+export function generateTrialBalance(ledger: Account[]): TrialBalance {
+  try {
+    if (!ledger) {
+      throw new Error('ledger is required');
+    }
+
+    let totalDebits = 0;
+    let totalCredits = 0;
+
+    for (const account of ledger) {
+      if (account == null) {
+        continue;
+      }
+      if (account.type === 'asset' || account.type === 'expense') {
+        totalDebits += account.balance;
+      } else if (account.type === 'liability' || account.type === 'equity' || account.type === 'revenue') {
+        totalCredits += account.balance;
+      }
+    }
+
+    return {
+      totalDebits,
+      totalCredits,
+      accounts: ledger.map((a) => ({ ...a })),
+    };
+  } catch (err) {
+    throw new Error(`generateTrialBalance failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/serializeLedger.ts
+import type { Account } from './types';
+import { formatAmount } from './formatAmount';
+
+export function serializeLedger(ledger: Account[], asOf: string): string {
+  try {
+    if (!ledger) {
+      throw new Error('ledger is required');
+    }
+    if (asOf == null) {
+      throw new Error('asOf is required');
+    }
+
+    const lines: string[] = [`asOf:${asOf}`];
+
+    for (const account of ledger) {
+      if (account == null) {
+        continue;
+      }
+      const formattedBalance = formatAmount(account.balance);
+      lines.push(`${account.id}|${account.name}|${account.type}|${formattedBalance}`);
+    }
+
+    return lines.join('\n');
+  } catch (err) {
+    throw new Error(`serializeLedger failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
