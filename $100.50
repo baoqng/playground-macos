@@ -1,0 +1,161 @@
+// bloom-deps:
+
+import { v4 as uuidv4 } from 'uuid';
+
+export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+export type EntryType = 'debit' | 'credit';
+
+export interface Account {
+  id: string;
+  name: string;
+  type: AccountType;
+  balance: number;
+}
+
+export interface Entry {
+  accountId: string;
+  amount: number;
+  type: EntryType;
+}
+
+export interface Transaction {
+  id: string;
+  date: string;
+  entries: Entry[];
+  memo: string;
+}
+
+// formatAmount.ts
+export function formatAmount(amount: number): string {
+  const dollars = Math.floor(Math.abs(amount) / 100);
+  const cents = Math.abs(amount) % 100;
+  const sign = amount < 0 ? '-' : '';
+  return `${sign}$${dollars}.${cents.toString().padStart(2, '0')}`;
+}
+
+// createEntry.ts
+export function createEntry(accountId: string, amount: number, type: EntryType): Entry {
+  return {
+    accountId,
+    amount,
+    type,
+  };
+}
+
+// createTransaction.ts
+export function createTransaction(date: string, memo: string, entries: Entry[]): Transaction {
+  const totalDebits = entries
+    .filter((e) => e.type === 'debit')
+    .reduce((sum, e) => sum + e.amount, 0);
+  const totalCredits = entries
+    .filter((e) => e.type === 'credit')
+    .reduce((sum, e) => sum + e.amount, 0);
+
+  if (totalDebits !== totalCredits) {
+    throw new Error(
+      `Unbalanced transaction: total debits (${totalDebits}) do not equal total credits (${totalCredits})`
+    );
+  }
+
+  const id = crypto.randomUUID ? crypto.randomUUID() : `tx-${Math.random().toString(36).slice(2)}`;
+
+  return {
+    id,
+    date,
+    memo,
+    entries,
+  };
+}
+
+// postTransaction.ts
+export function postTransaction(ledger: Account[], tx: Transaction): Account[] {
+  const totalDebits = tx.entries
+    .filter((e) => e.type === 'debit')
+    .reduce((sum, e) => sum + e.amount, 0);
+  const totalCredits = tx.entries
+    .filter((e) => e.type === 'credit')
+    .reduce((sum, e) => sum + e.amount, 0);
+
+  if (totalDebits !== totalCredits) {
+    throw new Error(
+      `Unbalanced transaction in postTransaction: total debits (${totalDebits}) do not equal total credits (${totalCredits})`
+    );
+  }
+
+  const updatedLedger: Account[] = ledger.map((account) => ({ ...account }));
+
+  for (const entry of tx.entries) {
+    const accountIndex = updatedLedger.findIndex((a) => a.id === entry.accountId);
+    if (accountIndex === -1) {
+      throw new Error(`Account not found: ${entry.accountId}`);
+    }
+
+    const account = updatedLedger[accountIndex];
+    if (account === null || account === undefined) {
+      throw new Error(`Account at index ${accountIndex} is null or undefined`);
+    }
+
+    const isDebitNormalBalance =
+      account.type === 'asset' || account.type === 'expense';
+
+    if (isDebitNormalBalance) {
+      if (entry.type === 'debit') {
+        account.balance += entry.amount;
+      } else {
+        account.balance -= entry.amount;
+      }
+    } else {
+      if (entry.type === 'credit') {
+        account.balance += entry.amount;
+      } else {
+        account.balance -= entry.amount;
+      }
+    }
+  }
+
+  return updatedLedger;
+}
+
+// getAccountBalance.ts
+export function getAccountBalance(ledger: Account[], accountId: string): number {
+  const account = ledger.find((a) => a.id === accountId);
+  if (account === null || account === undefined) {
+    throw new Error(`Account not found: ${accountId}`);
+  }
+  return account.balance;
+}
+
+// generateTrialBalance.ts
+export function generateTrialBalance(ledger: Account[]): {
+  totalDebits: number;
+  totalCredits: number;
+  accounts: Account[];
+} {
+  const totalDebits = ledger
+    .filter((a) => a.type === 'asset' || a.type === 'expense')
+    .reduce((sum, a) => sum + a.balance, 0);
+
+  const totalCredits = ledger
+    .filter(
+      (a) => a.type === 'liability' || a.type === 'equity' || a.type === 'revenue'
+    )
+    .reduce((sum, a) => sum + a.balance, 0);
+
+  return {
+    totalDebits,
+    totalCredits,
+    accounts: ledger.map((a) => ({ ...a })),
+  };
+}
+
+// serializeLedger.ts
+export function serializeLedger(ledger: Account[], asOf: string): string {
+  const lines: string[] = [`Ledger as of ${asOf}`];
+
+  for (const account of ledger) {
+    const formattedBalance = formatAmount(account.balance);
+    lines.push(`${account.id}|${account.name}|${account.type}|${formattedBalance}`);
+  }
+
+  return lines.join('\n');
+}
