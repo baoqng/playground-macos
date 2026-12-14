@@ -1,0 +1,152 @@
+// bloom-deps: crypto
+
+import { createHash } from "crypto";
+
+export type PartyRole = 'buyer' | 'seller' | 'lessor' | 'lessee' | 'licensor' | 'licensee';
+export type ClauseType = 'payment' | 'termination' | 'liability' | 'ip' | 'confidentiality' | 'governing_law';
+export type ContractType = 'sale' | 'lease' | 'license' | 'service';
+
+export interface Party {
+  id: string;
+  name: string;
+  role: PartyRole;
+  jurisdiction: string;
+}
+
+export interface Clause {
+  id: string;
+  type: ClauseType;
+  text: string;
+  mandatory: boolean;
+}
+
+export interface Contract {
+  id: string;
+  type: ContractType;
+  parties: Party[];
+  clauses: Clause[];
+  effectiveDate: string;
+  expiryDate: string;
+  value: number;
+  currency: string;
+}
+
+export interface Amendment {
+  id: string;
+  contractId: string;
+  date: string;
+  changes: { clauseId: string; newText: string }[];
+}
+
+// formatContractValue.ts
+export function formatContractValue(amount: number, currency: string): string {
+  if (amount === null || amount === undefined || currency === null || currency === undefined) {
+    return '';
+  }
+  const normalized = amount === 0 ? 0 : amount;
+  const dollars = normalized / 100;
+  return `${currency} ${dollars.toFixed(2)}`;
+}
+
+// encodeContractId.ts
+export function encodeContractId(contract: Contract): string {
+  const payload = JSON.stringify({
+    id: contract.id,
+    type: contract.type,
+    effectiveDate: contract.effectiveDate,
+    expiryDate: contract.expiryDate,
+  });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+// validateContract.ts
+export function validateContract(contract: Contract): { valid: boolean; missingClauses: string[]; errors: string[] } {
+  const errors: string[] = [];
+  const missingClauses: string[] = [];
+
+  if (contract.parties.length < 2) {
+    errors.push('Contract must have at least 2 parties');
+  }
+
+  for (const party of contract.parties) {
+    if (!party.jurisdiction || party.jurisdiction.trim() === '') {
+      errors.push(`Party '${party.name}' has an empty jurisdiction`);
+    }
+  }
+
+  const clauseTypes: ClauseType[] = ['payment', 'termination', 'liability', 'ip', 'confidentiality', 'governing_law'];
+  
+  for (const type of clauseTypes) {
+    const hasMandatory = contract.clauses.some(c => c.type === type && c.mandatory);
+    if (!hasMandatory) {
+      missingClauses.push(type);
+    }
+  }
+
+  const valid = errors.length === 0 && missingClauses.length === 0;
+  return { valid, missingClauses, errors };
+}
+
+// applyAmendment.ts
+export function applyAmendment(contract: Contract, amendment: Amendment): Contract {
+  const updatedClauses = contract.clauses.map(clause => {
+    const change = amendment.changes.find(c => c.clauseId === clause.id);
+    if (change) {
+      return { ...clause, text: change.newText };
+    }
+    return { ...clause };
+  });
+
+  return {
+    ...contract,
+    parties: contract.parties.map(p => ({ ...p })),
+    clauses: updatedClauses,
+  };
+}
+
+// calculateContractDuration.ts
+export function calculateContractDuration(contract: Contract): number {
+  const effective = new Date(contract.effectiveDate);
+  const expiry = new Date(contract.expiryDate);
+  const msPerDay = 1000 * 60 * 60 * 24;
+  const diffMs = expiry.getTime() - effective.getTime();
+  return Math.floor(diffMs / msPerDay);
+}
+
+// serializeContract.ts
+export function serializeContract(contract: Contract): string {
+  const formattedValue = formatContractValue(contract.value, contract.currency);
+  return `${contract.id}|${contract.type}|${formattedValue}|${contract.effectiveDate}/${contract.expiryDate}`;
+}
+
+// generateSummary.ts
+export function generateSummary(contract: Contract): string {
+  const partyNames = contract.parties.map(p => p.name).join(' and ');
+  const formattedValue = formatContractValue(contract.value, contract.currency);
+  return `${contract.type} contract between ${partyNames}: ${formattedValue}, effective ${contract.effectiveDate} to ${contract.expiryDate}`;
+}
+
+// checkExpiry.ts
+export function checkExpiry(contracts: Contract[], asOf: string): { expiring: Contract[]; expired: Contract[] } {
+  const asOfDate = new Date(asOf);
+  const expiring: Contract[] = [];
+  const expired: Contract[] = [];
+
+  for (const contract of contracts) {
+    const expiryDate = new Date(contract.expiryDate);
+    
+    if (expiryDate < asOfDate) {
+      expired.push(contract);
+    } else {
+      const msPerDay = 1000 * 60 * 60 * 24;
+      const daysUntilExpiry = Math.floor((expiryDate.getTime() - asOfDate.getTime()) / msPerDay);
+      if (daysUntilExpiry <= 30) {
+        expiring.push(contract);
+      }
+    }
+  }
+
+  return { expiring, expired };
+}
+
+// Example: formatContractValue(500000, 'USD') === 'USD 5000.00'
