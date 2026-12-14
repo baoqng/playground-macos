@@ -1,0 +1,221 @@
+// bloom-deps:
+
+export interface Station {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  elevation: number;
+  country: string;
+}
+
+export interface Measurement {
+  stationId: string;
+  timestamp: string;
+  variable: 'temp_c' | 'precip_mm' | 'wind_ms' | 'humidity_pct' | 'pressure_hpa';
+  value: number;
+  flags: string[];
+}
+
+export interface Anomaly {
+  stationId: string;
+  variable: string;
+  date: string;
+  observed: number;
+  baseline: number;
+  deviation: number;
+  severity: 'minor' | 'moderate' | 'extreme';
+}
+
+export interface ClimateRecord {
+  stationId: string;
+  year: number;
+  annualMean: number;
+  annualTotal: number;
+  extremes: {
+    max: number;
+    min: number;
+    dates: string[];
+  };
+}
+
+export function formatMeasurement(m: Measurement, station: Station): string {
+  return `${station.id} ${station.name} ${m.variable}=${m.value} @ ${m.timestamp}`;
+}
+
+export function encodeMeasurementKey(stationId: string, timestamp: string, variable: string): string {
+  return `${stationId}:${timestamp}:${variable}`;
+}
+
+export function validateMeasurement(m: Measurement, station: Station): { valid: boolean; reason?: string } {
+  if (!isFinite(m.value)) {
+    return { valid: false, reason: 'invalid_value' };
+  }
+
+  if (m.variable === 'humidity_pct') {
+    if (m.value < 0 || m.value > 100) {
+      return { valid: false, reason: 'out_of_range' };
+    }
+  }
+
+  if (m.variable === 'temp_c') {
+    if (m.value < -90 || m.value > 60) {
+      return { valid: false, reason: 'out_of_range' };
+    }
+  }
+
+  return { valid: true };
+}
+
+export function detectAnomalies(measurements: Measurement[], baseline: Measurement[]): Anomaly[] {
+  const anomalies: Anomaly[] = [];
+
+  for (const measurement of measurements) {
+    const baselineEntries = baseline.filter(
+      (b) => b.stationId === measurement.stationId && b.variable === measurement.variable
+    );
+
+    if (baselineEntries.length === 0) {
+      continue;
+    }
+
+    const baselineMean =
+      baselineEntries.reduce((sum, b) => sum + b.value, 0) / baselineEntries.length;
+
+    const deviation = measurement.value - baselineMean;
+    const absDeviation = Math.abs(deviation);
+
+    if (absDeviation <= 2) {
+      continue;
+    }
+
+    let severity: 'minor' | 'moderate' | 'extreme';
+    if (absDeviation > 10) {
+      severity = 'extreme';
+    } else if (absDeviation > 5) {
+      severity = 'moderate';
+    } else {
+      severity = 'minor';
+    }
+
+    anomalies.push({
+      stationId: measurement.stationId,
+      variable: measurement.variable,
+      date: measurement.timestamp.slice(0, 10),
+      observed: measurement.value,
+      baseline: baselineMean,
+      deviation,
+      severity,
+    });
+  }
+
+  return anomalies;
+}
+
+export function aggregateAnnual(measurements: Measurement[]): ClimateRecord[] {
+  const groups = new Map<string, Measurement[]>();
+
+  for (const m of measurements) {
+    const year = m.timestamp.slice(0, 4);
+    const key = `${m.stationId}:${year}`;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+    groups.get(key)!.push(m);
+  }
+
+  const records: ClimateRecord[] = [];
+
+  for (const [key, group] of groups) {
+    const [stationId, yearStr] = key.split(':');
+    const year = parseInt(yearStr, 10);
+
+    const values = group.map((m) => m.value);
+    const sum = values.reduce((acc, v) => acc + v, 0);
+    const annualMean = parseFloat((sum / values.length).toFixed(2));
+    const annualTotal = parseFloat(sum.toFixed(2));
+
+    const maxValue = Math.max(...values);
+    const minValue = Math.min(...values);
+
+    const maxEntry = group.find((m) => m.value === maxValue)!;
+    const minEntry = group.find((m) => m.value === minValue)!;
+
+    records.push({
+      stationId,
+      year,
+      annualMean,
+      annualTotal,
+      extremes: {
+        max: maxValue,
+        min: minValue,
+        dates: [maxEntry.timestamp, minEntry.timestamp],
+      },
+    });
+  }
+
+  return records;
+}
+
+export function serializeStation(station: Station, measurements: Measurement[]): string {
+  return measurements.map((m) => formatMeasurement(m, station)).join('\n');
+}
+
+export function generateClimateReport(
+  station: Station,
+  records: ClimateRecord[],
+  anomalies: Anomaly[]
+): string {
+  return `${station.name} (${station.country}): ${records.length} year(s) of data, ${anomalies.length} anomaly/anomalies detected`;
+}
+
+export function compareStations(
+  a: Station,
+  b: Station,
+  measurements: Measurement[]
+): { correlation: number; divergence: number } {
+  const aMeasurements = measurements.filter((m) => m.stationId === a.id);
+  const bMeasurements = measurements.filter((m) => m.stationId === b.id);
+
+  const pairs: Array<{ aVal: number; bVal: number }> = [];
+
+  for (const am of aMeasurements) {
+    const match = bMeasurements.find(
+      (bm) => bm.variable === am.variable && bm.timestamp === am.timestamp
+    );
+    if (match) {
+      pairs.push({ aVal: am.value, bVal: match.value });
+    }
+  }
+
+  if (pairs.length === 0) {
+    return { correlation: 0, divergence: 0 };
+  }
+
+  const divergence =
+    pairs.reduce((sum, p) => sum + Math.abs(p.aVal - p.bVal), 0) / pairs.length;
+
+  if (pairs.length < 2) {
+    return { correlation: 0, divergence };
+  }
+
+  const n = pairs.length;
+  const aVals = pairs.map((p) => p.aVal);
+  const bVals = pairs.map((p) => p.bVal);
+
+  const aMean = aVals.reduce((s, v) => s + v, 0) / n;
+  const bMean = bVals.reduce((s, v) => s + v, 0) / n;
+
+  const aDiffs = aVals.map((v) => v - aMean);
+  const bDiffs = bVals.map((v) => v - bMean);
+
+  const numerator = aDiffs.reduce((sum, ad, i) => sum + ad * bDiffs[i], 0);
+  const aSumSq = aDiffs.reduce((sum, ad) => sum + ad * ad, 0);
+  const bSumSq = bDiffs.reduce((sum, bd) => sum + bd * bd, 0);
+
+  const denominator = Math.sqrt(aSumSq * bSumSq);
+
+  const correlation = denominator === 0 ? 0 : numerator / denominator;
+
+  return { correlation, divergence };
+}
